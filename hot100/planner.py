@@ -140,6 +140,16 @@ def ensure_day(store: Store, problems: list[dict], cfg: dict, day_str: str | Non
         slot += 1
 
     store.insert_plan_items(day_key, items)
+    # 失败指纹迁移题（DESIGN_v3 §7.1）：只在当天新建计划时补一道 extra，
+    # 失败绝不影响正常排题。
+    try:
+        from . import fingerprint
+
+        pid = fingerprint.transfer_candidate(store, problems, day_key)
+        if pid is not None:
+            add_extra_item(store, problems, cfg, day_key, pid)
+    except Exception:
+        pass
     summary = plan_summary(store, problems, cfg, day_key)
     store.set_meta(f"plan_created:{day_key}", summary["target_new"].__str__())
     return summary

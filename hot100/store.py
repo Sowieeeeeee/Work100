@@ -171,6 +171,13 @@ class Store:
                     interview_id INTEGER NOT NULL, q TEXT NOT NULL, a TEXT,
                     score REAL, created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS failure_fingerprints (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    problem_id INTEGER NOT NULL, tag TEXT NOT NULL,
+                    evidence TEXT, source TEXT NOT NULL,
+                    day TEXT NOT NULL, created_at TEXT NOT NULL,
+                    UNIQUE(problem_id, tag, source, day)
+                );
                 """
             )
 
@@ -663,6 +670,47 @@ class Store:
 
     def topic_mastered(self) -> bool:
         return self.get_meta("topic_master") == "1"
+
+    # ---------- 失败指纹（P5 / DESIGN_v3 §7.1） ----------
+    def fingerprint_add(self, problem_id: int, tag: str, evidence: str, source: str,
+                        day: str | None = None) -> bool:
+        day = day or today_iso()
+        with self.conn() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO failure_fingerprints(problem_id, tag, evidence, source, day, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (int(problem_id), tag, evidence, source, day, now_iso()),
+            )
+            return cur.rowcount > 0
+
+    def fingerprint_counts(self, days: int = 14) -> list[dict]:
+        since = (datetime.now().date() - timedelta(days=days)).isoformat()
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT tag, COUNT(*) AS n FROM failure_fingerprints WHERE day>=? "
+                "GROUP BY tag ORDER BY n DESC, tag", (since,)
+            ).fetchall()
+        return [{"tag": r["tag"], "n": int(r["n"])} for r in rows]
+
+    def fingerprint_problem_counts(self, days: int = 7) -> dict[int, int]:
+        since = (datetime.now().date() - timedelta(days=days)).isoformat()
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT problem_id, COUNT(*) AS n FROM failure_fingerprints WHERE day>=? "
+                "GROUP BY problem_id", (since,)
+            ).fetchall()
+        return {int(r["problem_id"]): int(r["n"]) for r in rows}
+
+    def last_full_run(self, exclude_pid: int | None = None) -> sqlite3.Row | None:
+        with self.conn() as c:
+            if exclude_pid is None:
+                return c.execute(
+                    "SELECT * FROM code_runs WHERE pass_rate>=100 ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+            return c.execute(
+                "SELECT * FROM code_runs WHERE pass_rate>=100 AND problem_id!=? "
+                "ORDER BY id DESC LIMIT 1", (int(exclude_pid),)
+            ).fetchone()
 
     # ---------- 模拟考试（P3） ----------
     def exam_create(self, source: str, minutes: int, deadline: str, problem_ids: list[int]) -> int:

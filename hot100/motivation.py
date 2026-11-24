@@ -19,6 +19,7 @@ XP = {
     "hard_bonus": 25,   # hard 题首次全过（额外）
     "exam_pass": 40,    # 考试提交且 score >= 60
     "interview_done": 35,  # 面试提交（无论通过率）
+    "tag_streak": 15,   # 同专题连续 2 次全过（DESIGN_v3 §7.1）
 }
 
 

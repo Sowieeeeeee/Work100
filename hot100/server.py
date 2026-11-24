@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import dashboard, judge, materials, motivation, notify, official, planner, problem_source
+from . import dashboard, fingerprint, judge, materials, motivation, notify, official, planner, problem_source
 from .bank import BANK
 from .config import ROOT, load_config, save_config
 from .store import COMPLETE, RESULT_LABEL, Store
@@ -391,8 +391,17 @@ class App:
         self.store.set_mode(problem["id"], mode)
         best = self.store.best_run(problem["id"], mode)
         xp = {"xp_gained": 0, "new_badges": []}
-        if payload.get("context") == "free" and result["metrics"]["pass_rate"] >= 100:
-            xp = motivation.award(self.store, "topic_ac", problem["id"])
+        fingers: list[str] = []
+        if result["metrics"]["pass_rate"] >= 100:
+            if payload.get("context") == "free":
+                xp = motivation.award(self.store, "topic_ac", problem["id"])
+            # 同专题连续 2 次全过 → +15 XP（DESIGN_v3 §7.1，按题判重）。
+            if fingerprint.tag_streak_ok(self.store, problem):
+                bonus = motivation.award(self.store, "tag_streak", problem["id"])
+                xp = {"xp_gained": xp["xp_gained"] + bonus["xp_gained"],
+                      "new_badges": xp["new_badges"] + bonus["new_badges"]}
+        else:
+            fingers = fingerprint.record_run_fingers(self.store, problem, mode, code, result)
         return {
             "problem_id": problem["id"],
             "mode": mode,
@@ -404,6 +413,7 @@ class App:
                 "total": best["total"],
                 "runs": self.store.run_count(problem["id"], mode),
             } if best else None,
+            "fingers": fingers,
             **xp,
         }
 
