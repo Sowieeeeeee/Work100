@@ -152,6 +152,23 @@ class PoolSource(ProblemSource):
 _core = CoreSource()
 _pool = PoolSource()
 
+# 在线兜底抽题的 overlay（data/online_cache.json，服务启动时加载）。
+_online: dict[int, dict] = {}
+_online_raw: dict[str, dict] = {}
+
+
+def register_online(problem: dict, raw: dict) -> None:
+    pid = problem.get("id")
+    if pid is None:
+        return
+    _online[int(pid)] = problem
+    _online_raw[problem["slug"]] = raw
+
+
+def register_online_raw(slug: str, raw: dict) -> None:
+    """闸门校验前先把原始数据挂上（snippet_of 需要按 slug 取 raw）。"""
+    _online_raw[slug] = raw
+
 
 def core() -> CoreSource:
     return _core
@@ -166,11 +183,13 @@ def sources() -> tuple[ProblemSource, ...]:
 
 
 def raw_lookup(slug: str) -> dict:
-    """先 core 后 pool；都没有才抛 KeyError（与 official.raw_of 原语义一致）。"""
+    """先 core 后 pool 再在线 overlay；都没有才抛 KeyError（与 official.raw_of 原语义一致）。"""
     for source in sources():
         raw = source.raw_of(slug)
         if raw:
             return raw
+    if slug in _online_raw:
+        return _online_raw[slug]
     raise KeyError(slug)
 
 
@@ -180,11 +199,11 @@ def find_problem(pid: int) -> dict | None:
         problem = source.get(pid)
         if problem:
             return problem
-    return None
+    return _online.get(int(pid))
 
 
 def all_problems() -> list[dict]:
-    """core + pool 去重合并，core 在前。"""
+    """core + pool + 在线 overlay 去重合并，core 在前。"""
     seen: set[int] = set()
     out: list[dict] = []
     for source in sources():
@@ -192,6 +211,10 @@ def all_problems() -> list[dict]:
             pid = problem.get("id")
             if pid is None or pid in seen:
                 continue
+            seen.add(pid)
+            out.append(problem)
+    for pid, problem in _online.items():
+        if pid not in seen:
             seen.add(pid)
             out.append(problem)
     return out

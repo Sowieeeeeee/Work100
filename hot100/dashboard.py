@@ -524,7 +524,7 @@ footer{margin-top:22px;color:#4f637e;font-size:11px;line-height:1.8;text-align:c
   <div class="wshead">
     <div class="wsleft">
       <button class="wsclose" id="examBack">←</button>
-      <div class="wstitle"><b>模拟考试</b><span class="pill info">精选池</span></div>
+      <div class="wstitle"><b>模拟考试</b><span class="pill info" id="examSourcePill">精选池</span></div>
     </div>
     <div class="wsright">
       <span class="chip" id="examClock">--:--</span>
@@ -539,6 +539,9 @@ footer{margin-top:22px;color:#4f637e;font-size:11px;line-height:1.8;text-align:c
         <div class="field"><label>困难题</label><input type="number" id="examHard" min="0" max="2" value="1"></div>
       </div>
       <div class="field"><label>时长（分钟）</label><input type="number" id="examMinutes" min="30" max="120" value="60"></div>
+      <div class="field"><label>题源</label>
+        <select id="examSource"><option value="pool">精选池（离线，332 题）</option><option value="online">全题库在线随机（需联网）</option></select>
+      </div>
       <div class="tip">考试只展示输入样例，不下发期望输出；运行只告诉你「过/没过与第几个用例」，不落盘、不影响练习数据。</div>
       <div class="mfoot"><button class="btn primary" id="examStartBtn">开始考试</button></div>
     </div>
@@ -975,10 +978,12 @@ $("#examStartBtn").addEventListener("click", startExam);
 async function startExam(){
   try{
     const d = await api("/api/exam/start", {
-      medium:Number($("#examMedium").value), hard:Number($("#examHard").value), minutes:Number($("#examMinutes").value)
+      medium:Number($("#examMedium").value), hard:Number($("#examHard").value), minutes:Number($("#examMinutes").value),
+      source:$("#examSource").value
     });
     exam.id = d.exam_id; exam.problems = d.problems; exam.cur = 0;
     exam.deadline = new Date(d.deadline.replace(" ","T")); exam.codes = {};
+    $("#examSourcePill").textContent = $("#examSource").value === "online" ? "全题库在线" : "精选池";
     $("#examConfig").classList.add("hidden");
     $("#examBody").classList.remove("hidden");
     selectExamProblem(0);

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import coach, dashboard, fingerprint, judge, materials, motivation, notify, official, planner, problem_source, secrets
+from . import coach, dashboard, fingerprint, judge, materials, motivation, notify, official, online_draw, planner, problem_source, secrets
 from .bank import BANK
 from .config import ROOT, load_config, save_config
 from .store import COMPLETE, RESULT_LABEL, Store
@@ -132,6 +132,7 @@ class App:
         self.store = Store()
         self.store.sync_problems(self.problems)
         materials.ensure_all(create_solutions=True)
+        online_draw.load_into_source()
         self.port = int(self.cfg["port"])
         self.lock = threading.Lock()
 
@@ -579,18 +580,29 @@ class App:
         medium = min(3, max(1, int(payload.get("medium", 2))))
         hard = min(2, max(0, int(payload.get("hard", 1))))
         minutes = min(120, max(30, int(payload.get("minutes", 60))))
-        pool = [p for p in problem_source.pool().all() if p.get("id")]
+        source = payload.get("source", "pool")
         recent = self.store.exam_recent_problem_ids(10)
-        pool = [p for p in pool if p["id"] not in recent]
-        mediums = [p for p in pool if p.get("difficulty") == "中等"]
-        hards = [p for p in pool if p.get("difficulty") == "困难"]
-        random.shuffle(mediums)
-        random.shuffle(hards)
-        chosen = mediums[:medium] + hards[:hard]
-        if len(chosen) < medium + hard:
-            rest = [p for p in pool if p not in chosen]
-            random.shuffle(rest)
-            chosen += rest[: (medium + hard) - len(chosen)]
+        if source == "online":
+            # 全题库在线兜底（DESIGN_v3 §3.3）：同一套入池闸门，失败明确报错。
+            chosen = []
+            exclude = set(recent)
+            for cn, count in (("中等", medium), ("困难", hard)):
+                for _ in range(count):
+                    problem = online_draw.draw(cn, exclude)
+                    exclude.add(problem["id"])
+                    chosen.append(problem)
+        else:
+            pool = [p for p in problem_source.pool().all() if p.get("id")]
+            pool = [p for p in pool if p["id"] not in recent]
+            mediums = [p for p in pool if p.get("difficulty") == "中等"]
+            hards = [p for p in pool if p.get("difficulty") == "困难"]
+            random.shuffle(mediums)
+            random.shuffle(hards)
+            chosen = mediums[:medium] + hards[:hard]
+            if len(chosen) < medium + hard:
+                rest = [p for p in pool if p not in chosen]
+                random.shuffle(rest)
+                chosen += rest[: (medium + hard) - len(chosen)]
         if not chosen:
             raise ValueError("精选题库为空，请先运行 tools/build_exam_pool.py 建池")
         deadline = (datetime.now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
