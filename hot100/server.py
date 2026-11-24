@@ -54,6 +54,7 @@ def markdown_to_html(text: str) -> str:
     out: list[str] = []
     code: list[str] | None = None
     in_list = False
+    in_olist = False
     para: list[str] = []
 
     def flush_para() -> None:
@@ -62,10 +63,13 @@ def markdown_to_html(text: str) -> str:
             para.clear()
 
     def close_list() -> None:
-        nonlocal in_list
+        nonlocal in_list, in_olist
         if in_list:
             out.append("</ul>")
             in_list = False
+        if in_olist:
+            out.append("</ol>")
+            in_olist = False
 
     for raw in text.splitlines():
         line = raw.rstrip()
@@ -94,10 +98,22 @@ def markdown_to_html(text: str) -> str:
             continue
         if line.lstrip().startswith("- "):
             flush_para()
+            if in_olist:
+                close_list()
             if not in_list:
                 out.append("<ul>")
                 in_list = True
             out.append("<li>" + inline_md(line.lstrip()[2:]) + "</li>")
+            continue
+        ordered = re.match(r"^\s*\d+[\.、]\s+(.*)$", line)
+        if ordered:
+            flush_para()
+            if in_list:
+                close_list()
+            if not in_olist:
+                out.append("<ol>")
+                in_olist = True
+            out.append("<li>" + inline_md(ordered.group(1)) + "</li>")
             continue
         close_list()
         para.append(line.strip())
@@ -877,8 +893,14 @@ class App:
         return {**out, "note": note}
 
     def reports(self) -> dict:
+        reviews = []
+        for r in self.store.coach_review_list():
+            row = dict(r)
+            row["content_html"] = markdown_to_html(row["content"])
+            row["adjustments"] = json.loads(row["adjustments"]) if row["adjustments"] else None
+            reviews.append(row)
         return {
-            "reviews": [dict(r) for r in self.store.coach_review_list()],
+            "reviews": reviews,
             "exams": [dict(r) for r in self.store.exam_history()],
             "interviews": [dict(r) for r in self.store.interview_history()],
             "fingers": self.store.fingerprint_counts(14),

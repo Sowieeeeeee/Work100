@@ -744,8 +744,7 @@ class Store:
     def coach_review_list(self, limit: int = 30) -> list[sqlite3.Row]:
         with self.conn() as c:
             return c.execute(
-                "SELECT id, kind, ref_key, model, provider, created_at FROM coach_reviews "
-                "ORDER BY id DESC LIMIT ?", (limit,)
+                "SELECT * FROM coach_reviews ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
 
     def coach_calls_today(self) -> int:

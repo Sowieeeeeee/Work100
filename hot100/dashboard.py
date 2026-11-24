@@ -133,6 +133,7 @@ footer{margin-top:22px;color:#4f637e;font-size:11px;line-height:1.8;text-align:c
 .md h2{font-size:14px;color:var(--teal);margin:22px 0 8px;letter-spacing:.5px}
 .md p{margin:8px 0}
 .md ul{margin:8px 0;padding-left:20px}
+.md ol{margin:8px 0;padding-left:20px}
 .md li{margin:4px 0}
 .md code{background:#0a1423;border:1px solid #1d2e48;border-radius:5px;padding:1px 5px;
   font-family:Consolas,"Cascadia Mono",monospace;font-size:12px;color:#a5f3ec}
@@ -369,7 +370,7 @@ footer{margin-top:22px;color:#4f637e;font-size:11px;line-height:1.8;text-align:c
     <button class="tab" data-view="topic">专题练习</button>
     <button class="tab" data-view="exam">模拟考试</button>
     <button class="tab" data-view="interview">手撕面试</button>
-    <button class="tab" data-view="report" data-locked="1">复盘报告</button>
+    <button class="tab" data-view="report">复盘报告</button>
   </div>
 
   <div class="warn hidden" id="warnBox"></div>
@@ -439,6 +440,21 @@ footer{margin-top:22px;color:#4f637e;font-size:11px;line-height:1.8;text-align:c
     <div id="topicList"><div class="empty">正在加载专题…</div></div>
   </div>
 
+  <div class="hidden" id="viewReport" style="margin-top:16px">
+    <div class="panel pad">
+      <div class="sect-head"><h2>最近 7 天</h2><span id="weekMeta">--</span></div>
+      <div id="weekChart"><div class="empty">正在加载…</div></div>
+    </div>
+    <div class="panel pad" style="margin-top:16px">
+      <div class="sect-head"><h2>失败指纹（近 14 天）</h2><span>规则归因 + 教练归因，驱动迁移排题</span></div>
+      <div id="fingerBox"><div class="empty">暂无失败记录。</div></div>
+    </div>
+    <div class="panel pad" style="margin-top:16px">
+      <div class="sect-head"><h2>复盘档案</h2><span>教练点评 / 考试 / 面试</span></div>
+      <div id="reportList"><div class="empty">正在加载…</div></div>
+    </div>
+  </div>
+
   <footer>本地运行 · 数据保存在 data/state.db · 关闭页面不会丢失进度</footer>
 </div>
 
@@ -483,9 +499,23 @@ footer{margin-top:22px;color:#4f637e;font-size:11px;line-height:1.8;text-align:c
       <div class="edstatus"><span id="wsPos">行 1，列 1</span><span id="wsSaveState">就绪</span></div>
     </div>
     <div class="wspanel respanel">
-      <div class="reshead2"><h3>用例结果</h3><span class="pill muted" id="wsBest">尚未运行</span></div>
-      <div class="metrics hidden" id="wsMetrics"></div>
-      <div class="caselist" id="wsCases"><div class="empty">正在加载…</div></div>
+      <div class="tabs" id="wsRightTabs" style="margin:0 0 10px">
+        <button class="tab on" data-rt="cases">用例结果</button>
+        <button class="tab" data-rt="coach">教练点评</button>
+        <span class="pill muted" id="wsBest" style="margin-left:auto;align-self:center">尚未运行</span>
+      </div>
+      <div id="wsCasesPane" style="display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="metrics hidden" id="wsMetrics"></div>
+        <div class="caselist" id="wsCases"><div class="empty">正在加载…</div></div>
+      </div>
+      <div id="wsCoachPane" class="hidden" style="flex:1;overflow:auto;min-height:0">
+        <div class="caseintro">教练会先跑一遍官方用例，再基于<b>真实运行数据</b>点评代码质量、思路与训练方法。
+          <span id="wsCoachProvider" style="color:var(--dim)"></span></div>
+        <button class="btn primary" id="wsCoachBtn">让教练看看这份代码</button>
+        <span class="codestate" id="wsCoachState" style="margin-left:10px"></span>
+        <div class="md" id="wsCoachOut" style="margin-top:12px"></div>
+        <div id="wsCoachAdj"></div>
+      </div>
     </div>
   </div>
 </div>
@@ -699,7 +729,9 @@ function switchView(view){
   document.querySelectorAll("#navTabs .tab").forEach(t => t.classList.toggle("on", t.dataset.view === view));
   $("#viewPractice").classList.toggle("hidden", view !== "practice");
   $("#viewTopic").classList.toggle("hidden", view !== "topic");
+  $("#viewReport").classList.toggle("hidden", view !== "report");
   if(view === "topic") loadTopics();
+  if(view === "report") loadReports();
 }
 document.querySelectorAll("#navTabs .tab").forEach(t =>
   t.addEventListener("click", () => switchView(t.dataset.view)));
@@ -751,6 +783,178 @@ function openTopicPractice(pid){
   const p = (topicData.topics || []).flatMap(t => t.problems).find(x => x.id === pid);
   if(!p){ toast("找不到题目"); return; }
   openWorkspace({problem_id: p.id, title: p.title, difficulty: p.difficulty, free: true});
+}
+
+/* ---------------- 教练与复盘报告（P5） ---------------- */
+const FINGER_LABEL = {boundary:"边界遗漏", complexity:"复杂度超标", api_misuse:"节点/接口误用",
+  format:"输出格式", wrong_answer:"思路偏差", pattern_miss:"模式识别"};
+const ADJ_LABEL = {focus_tags:"重点专题", daily_target:"每日目标题数", deadline:"截止日期",
+  exam_cadence:"考试频率", max_new_per_day:"每日新题上限"};
+const KIND_LABEL = {review:"代码点评", exam:"考试复盘", interview:"面试复盘",
+  followups:"面试追问", followup_score:"追问评分"};
+let coachCfg = null;
+
+async function ensureCoachConsent(){
+  try{ coachCfg = await api("/api/coach/config"); }catch(e){ toast(e.message); return false; }
+  if(coachCfg.provider === "local" || coachCfg.consent) return true;
+  return await new Promise(resolve => {
+    const html = '<div class="gate"><b>教练隐私说明</b><br>' +
+      '点击点评/复盘时，你的<b>代码、题面与运行结果</b>会发送到你配置的模型服务' +
+      '（当前：' + esc(coachCfg.base_url) + ' · ' + esc(coachCfg.model) + '）。<br>' +
+      'API key 只保存在本机 data/secrets.json，接口只回掩码；本地规则版不发送任何数据。</div>' +
+      '<label class="check"><input type="checkbox" id="consentChk">我已了解并同意</label>' +
+      '<div class="mfoot"><button class="btn" id="consentNo">取消</button>' +
+      '<button class="btn primary" id="consentYes" disabled>同意并继续</button></div>';
+    openModal("教练隐私说明", html);
+    $("#consentChk").onchange = e => { $("#consentYes").disabled = !e.target.checked; };
+    $("#consentNo").onclick = () => { closeModal(); resolve(false); };
+    $("#consentYes").onclick = async () => {
+      try{ coachCfg = await api("/api/coach/config", {consent:true}); closeModal(); resolve(true); }
+      catch(e){ toast(e.message); resolve(false); }
+    };
+  });
+}
+
+function renderCoachAdj(adj, box){
+  if(!adj || !Object.keys(adj).length){ box.innerHTML = ""; return; }
+  box.innerHTML = '<div class="caseintro" style="margin-top:12px"><b>教练建议调整训练计划</b>（勾选确认后才会生效）：</div>' +
+    Object.keys(adj).map(k =>
+      '<label class="check"><input type="checkbox" class="adjChk" data-k="' + esc(k) + '" checked>' +
+      esc(ADJ_LABEL[k] || k) + '：<b>' + esc(JSON.stringify(adj[k])) + '</b></label>').join("") +
+    '<div class="mfoot"><button class="btn primary adjApply">应用所选调整</button></div>';
+  box.querySelector(".adjApply").onclick = async () => {
+    const fields = {};
+    box.querySelectorAll(".adjChk:checked").forEach(c => { fields[c.dataset.k] = adj[c.dataset.k]; });
+    if(!Object.keys(fields).length){ toast("没有勾选任何调整"); return; }
+    try{
+      const r = await api("/api/coach/apply", {fields});
+      toast("已应用：" + Object.keys(r.applied).map(k => ADJ_LABEL[k] || k).join("、"));
+      if(r.note) toast(r.note);
+      box.innerHTML = '<div class="donebox">已应用所选调整。</div>';
+      refresh(true);
+    }catch(e){ toast(e.message); }
+  };
+}
+
+async function coachReport(kind, id, title){
+  try{
+    toast("正在生成复盘报告…");
+    const d = await api("/api/coach/report", {kind, id});
+    openModal(title, '<div class="md">' + d.content_html + '</div><div id="reportAdj"></div>', true);
+    renderCoachAdj(d.adjustments, $("#reportAdj"));
+    if(d.note) toast(d.note);
+  }catch(e){ toast(e.message); }
+}
+
+async function loadReports(){
+  $("#reportList").innerHTML = '<div class="empty"><span class="spin"></span>正在加载…</div>';
+  try{
+    const d = await api("/api/reports");
+    renderWeek(d.week || {});
+    renderFingers(d.fingers || [], d.tag_labels || {});
+    renderReportList(d);
+  }catch(e){ $("#reportList").innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'; }
+}
+function renderWeek(week){
+  const days = [];
+  for(let i=6;i>=0;i--){
+    const dt = new Date(Date.now() - i*86400000);
+    const key = dt.getFullYear() + "-" + String(dt.getMonth()+1).padStart(2,"0") + "-" + String(dt.getDate()).padStart(2,"0");
+    days.push({key, label: key.slice(5), ...(week[key] || {done:0, minutes:0})});
+  }
+  const max = Math.max(30, ...days.map(x => x.minutes));
+  const W = 560, H = 150, bw = 46, gap = (W - 7*bw) / 8;
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;max-width:640px">';
+  days.forEach((x, i) => {
+    const h = Math.round(x.minutes / max * 96);
+    const px = gap + i*(bw+gap), py = 112 - h;
+    svg += '<rect x="' + px + '" y="' + py + '" width="' + bw + '" height="' + h + '" rx="5" fill="' +
+      (x.minutes ? "#14b8a6" : "#152540") + '"/>' +
+      '<text x="' + (px+bw/2) + '" y="' + (py-6) + '" text-anchor="middle" fill="#8ea3c0" font-size="10">' +
+      (x.minutes ? x.minutes + "m" : "") + '</text>' +
+      '<text x="' + (px+bw/2) + '" y="128" text-anchor="middle" fill="#61748f" font-size="10">' + x.label + '</text>' +
+      '<text x="' + (px+bw/2) + '" y="142" text-anchor="middle" fill="#4f637e" font-size="9">' +
+      (x.done ? x.done + " 项" : "") + '</text>';
+  });
+  svg += '</svg>';
+  $("#weekChart").innerHTML = svg;
+  const total = days.reduce((s,x) => s + x.minutes, 0);
+  $("#weekMeta").textContent = "合计 " + total + " 分钟 · " + days.reduce((s,x) => s + x.done, 0) + " 项完成";
+}
+function renderFingers(fingers, labels){
+  const box = $("#fingerBox");
+  if(!fingers.length){ box.innerHTML = '<div class="empty">暂无失败记录。失败运行会自动归因到这里。</div>'; return; }
+  const max = Math.max(...fingers.map(f => f.n));
+  box.innerHTML = fingers.map(f =>
+    '<div style="display:flex;align-items:center;gap:10px;margin:7px 0">' +
+    '<span style="width:130px;font-size:12.5px">' + esc(labels[f.tag] || FINGER_LABEL[f.tag] || f.tag) + '</span>' +
+    '<div class="pbar" style="flex:1"><i style="width:' + Math.round(f.n*100/max) + '%"></i></div>' +
+    '<span class="pill muted">' + f.n + '</span></div>').join("");
+}
+function renderReportList(d){
+  const box = $("#reportList");
+  let html = "";
+  (d.reviews || []).forEach(r => {
+    html += '<div class="rrow" data-review="' + r.id + '" style="cursor:pointer"><div>' +
+      '<span class="t">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span> ' +
+      '<span class="m">' + esc(r.ref_key) + '</span></div>' +
+      '<div class="m"><span class="pill ' + (r.provider === "local" ? "muted" : "info") + '">' +
+      esc(r.provider) + '</span> ' + esc((r.created_at || "").slice(5, 16)) + '</div></div>';
+  });
+  (d.exams || []).forEach(e => {
+    html += '<div class="rrow" data-exam="' + e.id + '" style="cursor:pointer"><div>' +
+      '<span class="t">考试 #' + e.id + '</span> <span class="m">得分 ' + (e.score == null ? "—" : e.score) +
+      ' · ' + (e.passed || 0) + '/' + (e.total || 0) + '</span></div>' +
+      '<div class="m">' + esc((e.created_at || "").slice(5, 16)) + (e.late ? ' · 超时' : '') + '</div></div>';
+  });
+  (d.interviews || []).forEach(v => {
+    html += '<div class="rrow" data-iv="' + v.id + '" style="cursor:pointer"><div>' +
+      '<span class="t">面试 #' + v.id + ' · 题 ' + v.problem_id + '</span> ' +
+      '<span class="m">通过率 ' + (v.pass_rate == null ? "—" : v.pass_rate + "%") +
+      ' · 印象分 ' + (v.impression == null ? "—" : v.impression) + '</span></div>' +
+      '<div class="m">' + esc((v.created_at || "").slice(5, 16)) + '</div></div>';
+  });
+  box.innerHTML = html || '<div class="empty">还没有复盘档案。完成练习/考试/面试后，可请教练生成点评。</div>';
+  box.querySelectorAll("[data-review]").forEach(el => el.addEventListener("click", () => {
+    const r = (d.reviews || []).find(x => x.id === Number(el.dataset.review));
+    if(!r) return;
+    let body;
+    if(r.kind === "followups"){
+      try{ body = '<ul>' + JSON.parse(r.content).map(q => '<li>' + esc(q) + '</li>').join("") + '</ul>'; }
+      catch(e){ body = '<pre class="code">' + esc(r.content) + '</pre>'; }
+    }else if(r.kind === "followup_score"){
+      body = '<pre class="code">' + esc(r.content) + '</pre>';
+    }else{
+      body = '<div class="md">' + r.content_html + '</div>';
+    }
+    openModal(KIND_LABEL[r.kind] || r.kind, body, true);
+  }));
+  box.querySelectorAll("[data-exam]").forEach(el => el.addEventListener("click", async () => {
+    try{
+      const e = await api("/api/exam?id=" + el.dataset.exam);
+      let html = '<div class="donebox"><b>得分 ' + e.score + '</b> · ' + e.passed + '/' + e.total +
+        ' · 用时 ' + minutes(e.elapsed_sec) + ' 分钟' + (e.late ? ' · 超时提交' : '') + '</div>';
+      html += e.problems.map(p => '<div class="rrow"><div><span class="t">#' + p.problem_id + ' ' + esc(p.title) +
+        '</span> <span class="m">' + esc(p.difficulty) + '</span></div><div class="m">' +
+        (p.pass_rate == null ? "未作答" : p.pass_rate + "%") + '</div></div>').join("");
+      html += '<div class="mfoot"><button class="btn primary" id="examReportCoach">生成教练复盘</button></div>';
+      openModal("考试 #" + e.exam_id, html);
+      $("#examReportCoach").onclick = () => coachReport("exam", e.exam_id, "考试复盘 #" + e.exam_id);
+    }catch(err){ toast(err.message); }
+  }));
+  box.querySelectorAll("[data-iv]").forEach(el => el.addEventListener("click", async () => {
+    try{
+      const v = await api("/api/interview?id=" + el.dataset.iv);
+      let html = '<div class="donebox"><b>通过率 ' + v.pass_rate + '%</b> · 运行 ' + v.runs +
+        ' 次 · 首跑 ' + (v.first_run_sec == null ? "—" : v.first_run_sec + " 秒") +
+        ' · 印象分 ' + v.impression + '</div>';
+      if(v.outline_text) html += '<div class="caseintro"><b>口述思路：</b>' + esc(v.outline_text) + '</div>';
+      html += '<pre class="code">' + esc(v.code || "（无代码）") + '</pre>';
+      html += '<div class="mfoot"><button class="btn primary" id="ivReportCoach">生成教练复盘</button></div>';
+      openModal("面试 #" + v.interview_id + " · " + esc(v.title), html, true);
+      $("#ivReportCoach").onclick = () => coachReport("interview", v.interview_id, "面试复盘 #" + v.interview_id);
+    }catch(err){ toast(err.message); }
+  }));
 }
 
 /* ---------------- 模拟考试（P3） ---------------- */
@@ -838,9 +1042,11 @@ async function doExamSubmit(){
       (d.late ? ' · 超时提交' : '') + '</div>';
     if(d.xp_gained) html += '<div class="donebox">+' + d.xp_gained + ' XP</div>';
     (d.new_badges || []).forEach(b => { html += '<div class="donebox">解锁徽章：' + esc(b.name) + '</div>'; });
-    html += '<div class="mfoot"><button class="btn primary" id="examClose">关闭</button></div>';
+    html += '<div class="mfoot"><button class="btn" id="examCoachBtn">生成复盘报告</button>' +
+      '<button class="btn primary" id="examClose">关闭</button></div>';
     openModal("考试结果", html);
     $("#examClose").onclick = () => { closeModal(); closeExam(); refresh(true); };
+    $("#examCoachBtn").onclick = () => coachReport("exam", exam.id, "考试复盘 #" + exam.id);
   }catch(e){ toast(e.message); exam.submitting = false; }
 }
 $("#examSubmit").addEventListener("click", async () => {
@@ -924,9 +1130,11 @@ async function doInterviewSubmit(){
       '<div class="donebox"><b>面试印象分 ' + d.impression + '</b></div>';
     if(d.xp_gained) html += '<div class="donebox">+' + d.xp_gained + ' XP</div>';
     (d.new_badges || []).forEach(b => { html += '<div class="donebox">解锁徽章：' + esc(b.name) + '</div>'; });
-    html += '<div class="field"><label>追问：请讲一下你的时间/空间复杂度与边界处理</label>' +
-      '<textarea id="followupA" rows="3"></textarea></div>' +
+    html += '<div id="followupBox"><div class="field"><label>追问：请讲一下你的时间/空间复杂度与边界处理</label>' +
+      '<textarea id="followupA" rows="3"></textarea></div></div>' +
       '<div class="mfoot"><button class="btn ghost" id="interviewClose">关闭</button>' +
+      '<button class="btn" id="ivFollowCoach">教练追问（3 题）</button>' +
+      '<button class="btn" id="ivCoachBtn">复盘报告</button>' +
       '<button class="btn primary" id="followupSubmit">提交追问</button></div>';
     openModal("面试结果", html);
     $("#interviewClose").onclick = () => { closeModal(); closeInterview(); refresh(true); };
@@ -935,6 +1143,32 @@ async function doInterviewSubmit(){
         await api("/api/interview/followup", {interview_id:iv.id, answer:$("#followupA").value});
         toast("追问已记录");
         $("#followupSubmit").disabled = true;
+      }catch(e){ toast(e.message); }
+    };
+    $("#ivCoachBtn").onclick = () => coachReport("interview", iv.id, "面试复盘 #" + iv.id);
+    $("#ivFollowCoach").onclick = async () => {
+      if(!(await ensureCoachConsent())) return;
+      try{
+        const fq = await api("/api/coach/followups", {interview_id: iv.id});
+        const box = $("#followupBox");
+        box.innerHTML = fq.questions.map((q, i) =>
+          '<div class="field"><label>' + esc(q) + '</label><textarea rows="2" data-q="' + i + '"></textarea></div>').join("") +
+          '<div class="mfoot"><button class="btn primary" id="fuSubmitAll">提交全部回答</button></div>';
+        box.querySelector("#fuSubmitAll").onclick = async () => {
+          let ok = 0;
+          for(const ta of box.querySelectorAll("textarea")){
+            const a = ta.value.trim();
+            if(!a) continue;
+            try{
+              const r = await api("/api/interview/followup", {interview_id:iv.id,
+                question:fq.questions[Number(ta.dataset.q)], answer:a});
+              ta.insertAdjacentHTML("afterend", '<div class="codestate">得分 ' + r.score +
+                (r.comment ? ' · ' + esc(r.comment) : '') + '</div>');
+              ok++;
+            }catch(e){ toast(e.message); }
+          }
+          if(ok) toast("已提交 " + ok + " 条追问回答");
+        };
       }catch(e){ toast(e.message); }
     };
   }catch(e){ toast(e.message); iv.submitting = false; }
@@ -1213,9 +1447,46 @@ async function openReference(i){
 /* ---------------- 写代码工作台 ---------------- */
 const ws = {
   pid:null, item:null, mode:"acm", dirty:false, cases:[], results:{}, best:{},
-  file:"", errLine:0, pcTimer:null, saveTimer:null, pcSeq:0, running:false, resetArmed:false, free:false
+  file:"", errLine:0, pcTimer:null, saveTimer:null, pcSeq:0, running:false, resetArmed:false, free:false,
+  coachBusy:false
 };
 const wsArea = $("#wsArea"), wsHl = $("#wsHl"), wsGutter = $("#wsGutter");
+
+/* 右栏 tab：用例结果 / 教练点评 */
+function setWsRightTab(t){
+  document.querySelectorAll("#wsRightTabs .tab").forEach(b => b.classList.toggle("on", b.dataset.rt === t));
+  $("#wsCasesPane").classList.toggle("hidden", t !== "cases");
+  $("#wsCoachPane").classList.toggle("hidden", t !== "coach");
+  if(t === "coach") refreshCoachProvider();
+}
+document.querySelectorAll("#wsRightTabs .tab").forEach(b =>
+  b.addEventListener("click", () => setWsRightTab(b.dataset.rt)));
+async function refreshCoachProvider(){
+  try{
+    coachCfg = await api("/api/coach/config");
+    const names = {local:"本地规则版", http:"HTTP 模型", dsh:"dsh"};
+    $("#wsCoachProvider").textContent = "当前后端：" + (names[coachCfg.provider] || coachCfg.provider) +
+      (coachCfg.key_set ? " · key " + coachCfg.key_mask : "") +
+      " · 今日调用 " + coachCfg.calls_today + "/" + coachCfg.max_per_day;
+  }catch(e){ $("#wsCoachProvider").textContent = ""; }
+}
+$("#wsCoachBtn").addEventListener("click", async () => {
+  if(!ws.pid || ws.coachBusy) return;
+  if(!(await ensureCoachConsent())) return;
+  ws.coachBusy = true;
+  const btn = $("#wsCoachBtn"); btn.disabled = true;
+  $("#wsCoachState").innerHTML = '<span class="spin"></span>先运行用例，再请教练点评（最长约 90 秒）…';
+  try{
+    const d = await api("/api/coach/review", {problem_id:ws.pid, mode:ws.mode, code:wsArea.value});
+    $("#wsCoachOut").innerHTML = d.content_html;
+    renderCoachAdj(d.adjustments, $("#wsCoachAdj"));
+    $("#wsCoachState").textContent = (d.cached ? "缓存命中 · " : "") + "后端 " + d.provider +
+      " · 本次通过率 " + (d.metrics ? d.metrics.pass_rate : "?") + "%";
+    if(d.note) toast(d.note);
+    if(d.fingers && d.fingers.length) toast("教练归因：" + d.fingers.map(t => FINGER_LABEL[t] || t).join("、"));
+  }catch(e){ $("#wsCoachState").textContent = ""; toast(e.message); }
+  finally{ ws.coachBusy = false; btn.disabled = false; }
+});
 
 const PY_TOKEN = /(#[^\n]*)|("{3}[\s\S]*?(?:"{3}|$)|'{3}[\s\S]*?(?:'{3}|$)|"(?:\\.|[^"\\\n])*(?:"|$)|'(?:\\.|[^'\\\n])*(?:'|$))|\b(def|class|return|if|elif|else|for|while|in|not|and|or|is|import|from|as|with|try|except|finally|raise|yield|lambda|pass|break|continue|global|nonlocal|assert|del|async|await)\b|\b(None|True|False)\b|\b(print|len|range|enumerate|zip|map|filter|sorted|sum|min|max|abs|int|str|float|list|dict|set|tuple|bool|isinstance|getattr|setattr|hasattr|super|iter|next|reversed|any|all|divmod|pow|round|ord|chr|hex|bin|format|input|open|type|id|hash|callable|vars|dir|self)\b|(@[A-Za-z_]\w*)|\b(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?j?)\b|\b([A-Za-z_]\w*)(?=\s*\()/g;
 function hl(code){
@@ -1324,6 +1595,8 @@ async function openWorkspace(i, autorun){
   $("#wsDiff").textContent = i.difficulty || "";
   $("#wsMetrics").classList.add("hidden");
   $("#wsCases").innerHTML = '<div class="empty"><span class="spin"></span>正在加载代码与官方用例…</div>';
+  $("#wsCoachOut").innerHTML = ""; $("#wsCoachAdj").innerHTML = ""; $("#wsCoachState").textContent = "";
+  setWsRightTab("cases");
   setPc("", "预编译待命");
   try{
     const d = await api("/api/code?id=" + i.problem_id);
@@ -1465,6 +1738,7 @@ async function wsRunAll(){
       : "通过 " + m.passed + "/" + m.total + " · 通过率 " + m.pass_rate + "%");
     if(d.xp_gained) toast("+" + d.xp_gained + " XP");
     (d.new_badges || []).forEach(b => toast("解锁徽章：" + b.name));
+    if(d.fingers && d.fingers.length) toast("失败归因：" + d.fingers.map(t => FINGER_LABEL[t] || t).join("、"));
   }catch(e){
     toast(e.message);
     renderResults();
@@ -1531,10 +1805,34 @@ function openSettings(){
     '</div>' +
     '<label class="check"><input id="cfgNotify" type="checkbox"' + (c.notify ? " checked":"") + '>桌面提醒</label>' +
     '<label class="check"><input id="cfgOpen" type="checkbox"' + (c.open_dashboard ? " checked":"") + '>开始时自动打开仪表盘</label>' +
+    '<div class="sect-head" style="margin-top:16px"><h2>Agent 教练</h2><span id="cfgCoachState">--</span></div>' +
+    '<div class="grid2">' +
+    '<div class="field"><label>后端</label><select id="cfgCoachProvider">' +
+      '<option value="auto">auto（dsh → key → 本地）</option><option value="dsh">dsh 子进程</option>' +
+      '<option value="http">HTTP（DeepSeek 等）</option><option value="local">本地规则版</option></select></div>' +
+    '<div class="field"><label>模型</label><input id="cfgCoachModel" value="' + esc(c.coach_model || "deepseek-chat") + '"></div>' +
+    '<div class="field"><label>Base URL</label><input id="cfgCoachBase" value="' + esc(c.coach_base_url || "https://api.deepseek.com") + '"></div>' +
+    '<div class="field"><label>超时（秒）</label><input id="cfgCoachTimeout" type="number" min="10" max="300" value="' + (c.coach_timeout || 60) + '"></div>' +
+    '<div class="field"><label>dsh 命令</label><input id="cfgCoachDshCmd" value="' + esc(c.coach_dsh_cmd || "dsh") + '"></div>' +
+    '<div class="field"><label>dsh 参数（{prompt_file} 占位）</label><input id="cfgCoachDshArgs" value="' + esc(c.coach_dsh_args || "") + '"></div>' +
+    '<div class="field"><label>每日模型调用上限</label><input id="cfgCoachMax" type="number" min="1" max="100" value="' + (c.coach_max_per_day || 10) + '"></div>' +
+    '<div class="field"><label>API key（只写，不回显）</label><input id="cfgCoachKey" type="password" placeholder="留空保持不变" autocomplete="new-password"></div>' +
+    '</div>' +
+    '<label class="check"><input id="cfgCoachConsent" type="checkbox">同意将代码与题面发送到所配置的模型服务（仅在你点击点评/复盘时发送）</label>' +
+    '<label class="check"><input id="cfgKeyClear" type="checkbox">清除已保存的 API key</label>' +
     '<div class="tip" style="margin-top:8px">改截止日期或时段后，点“保存并重排今日”，会把今天还没开始的题按新配置重新排。</div>' +
     '<div class="mfoot"><button class="btn" id="cfgCancel">取消</button>' +
     '<button class="btn primary" id="cfgSave">保存并重排今日</button></div>';
   openModal("设置", html);
+  $("#cfgCoachProvider").value = c.coach_provider || "auto";
+  api("/api/coach/config").then(st => {
+    coachCfg = st;
+    $("#cfgCoachState").textContent = "当前后端 " + st.provider +
+      (st.key_set ? " · key " + st.key_mask : " · 未配置 key") +
+      " · 今日调用 " + st.calls_today + "/" + st.max_per_day;
+    $("#cfgCoachConsent").checked = !!st.consent;
+    if(st.key_set) $("#cfgCoachKey").placeholder = "已配置（" + st.key_mask + "），留空保持不变";
+  }).catch(() => { $("#cfgCoachState").textContent = "教练状态加载失败"; });
   $("#cfgCancel").onclick = closeModal;
   $("#cfgSave").onclick = async () => {
     const body = {
@@ -1547,10 +1845,23 @@ function openSettings(){
       max_reviews_per_day: Number($("#cfgMaxRev").value),
       port: Number($("#cfgPort").value),
       notify: $("#cfgNotify").checked,
-      open_dashboard: $("#cfgOpen").checked
+      open_dashboard: $("#cfgOpen").checked,
+      coach_provider: $("#cfgCoachProvider").value,
+      coach_model: $("#cfgCoachModel").value.trim(),
+      coach_base_url: $("#cfgCoachBase").value.trim(),
+      coach_timeout: Number($("#cfgCoachTimeout").value),
+      coach_dsh_cmd: $("#cfgCoachDshCmd").value.trim(),
+      coach_dsh_args: $("#cfgCoachDshArgs").value,
+      coach_max_per_day: Number($("#cfgCoachMax").value)
     };
     try{
       await api("/api/config", body);
+      const keyVal = $("#cfgKeyClear").checked ? "__clear__" : $("#cfgCoachKey").value.trim();
+      const consent = $("#cfgCoachConsent").checked;
+      if(keyVal || consent !== (coachCfg && coachCfg.consent)){
+        try{ coachCfg = await api("/api/coach/config", {api_key: keyVal, consent}); }
+        catch(e){ toast("教练设置保存失败：" + e.message); }
+      }
       try{ await api("/api/replan", {}); }catch(e){ toast("设置已保存；" + e.message); }
       closeModal(); toast("设置已保存"); await refresh(true);
     }catch(e){ toast(e.message); }
