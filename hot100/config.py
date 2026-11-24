@@ -25,6 +25,14 @@ DEFAULT_CONFIG = {
     "port": 8765,
     "notify": True,
     "open_dashboard": True,
+    # ---- Agent 教练（P5 / DESIGN_v3 §6.1）；API key 不在此处，在 data/secrets.json ----
+    "coach_provider": "auto",          # auto / dsh / http / local
+    "coach_base_url": "https://api.deepseek.com",
+    "coach_model": "deepseek-chat",
+    "coach_timeout": 60,
+    "coach_dsh_cmd": "dsh",
+    "coach_dsh_args": "",
+    "coach_max_per_day": 10,
 }
 
 

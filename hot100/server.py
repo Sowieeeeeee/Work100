@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import dashboard, fingerprint, judge, materials, motivation, notify, official, planner, problem_source
+from . import coach, dashboard, fingerprint, judge, materials, motivation, notify, official, planner, problem_source, secrets
 from .bank import BANK
 from .config import ROOT, load_config, save_config
 from .store import COMPLETE, RESULT_LABEL, Store
@@ -26,6 +26,8 @@ CONFIG_FIELDS = (
     "deadline", "session_start", "session_end", "new_slot_minutes",
     "review_slot_minutes", "max_reviews_per_day", "max_new_per_day",
     "port", "notify", "open_dashboard",
+    "coach_provider", "coach_base_url", "coach_model", "coach_timeout",
+    "coach_dsh_cmd", "coach_dsh_args", "coach_max_per_day",
 )
 
 
@@ -473,7 +475,7 @@ class App:
                 continue
             value = payload[key]
             if key in {"new_slot_minutes", "review_slot_minutes", "max_reviews_per_day",
-                       "max_new_per_day", "port"}:
+                       "max_new_per_day", "port", "coach_timeout", "coach_max_per_day"}:
                 cfg[key] = int(value)
             elif key in {"notify", "open_dashboard"}:
                 cfg[key] = bool(value)
@@ -774,11 +776,18 @@ class App:
         if not iv or iv["status"] != "finished":
             raise ValueError("面试不存在或尚未结束")
         answer = payload.get("answer") or ""
-        # 离线追问：按关键词粗略给分（P5 起接 dsh 教练）。
-        score = 80.0 if len(answer.strip()) >= 20 else (40.0 if answer.strip() else 0.0)
         question = payload.get("question") or "请讲一下你的时间/空间复杂度，以及边界条件怎么处理？"
+        problem = problem_source.find_problem(iv["problem_id"])
+        # 模型可用走语义评分；任何失败都降级为规则版，不阻塞面试流程。
+        scored = coach.followup_score(self.store, self.cfg, {
+            "interview_id": iv["id"],
+            "title": problem["title"] if problem else "",
+            "code": iv["code"], "question": question, "answer": answer,
+        })
+        score = float(scored["score"])
         self.store.interview_qa_add(iv["id"], question, answer, score)
-        return {"interview_id": iv["id"], "score": score}
+        return {"interview_id": iv["id"], "score": score,
+                "comment": scored.get("comment", ""), "provider": scored.get("provider", "local")}
 
     def interview_report(self, interview_id: int) -> dict:
         iv = self.store.interview_get(int(interview_id))
@@ -797,6 +806,85 @@ class App:
 
     def interview_history(self) -> dict:
         return {"interviews": [dict(r) for r in self.store.interview_history()]}
+
+    # ---- Agent 教练（P5 / DESIGN_v3 §6） ----
+    def coach_config_get(self) -> dict:
+        return coach.status(self.store, self.cfg)
+
+    def coach_config_set(self, payload: dict) -> dict:
+        # key 只写字段：空串=保持原值，"__clear__"=清除；任何响应只回掩码。
+        if "api_key" in payload:
+            raw = payload.get("api_key")
+            if not isinstance(raw, str) or len(raw) > 200:
+                raise ValueError("api_key 必须是字符串（≤200 字符）")
+            key = raw.strip()
+            if key == "__clear__":
+                secrets.set_api_key("")
+            elif key:
+                secrets.set_api_key(key)
+        if "consent" in payload:
+            self.store.set_meta("coach_consent", "1" if payload["consent"] else "0")
+        return coach.status(self.store, self.cfg)
+
+    def coach_review(self, payload: dict) -> dict:
+        pid = int(payload.get("problem_id") or 0)
+        problem = problem_source.find_problem(pid)
+        if not problem:
+            raise ValueError("找不到题目")
+        mode = payload.get("mode") or self.store.last_mode(pid)
+        if mode not in judge.MODES:
+            raise ValueError(f"未知模式 {mode}")
+        code = payload.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("请先写代码再请教练点评")
+        if len(code) > 200_000:
+            raise ValueError("代码太长")
+        # 现跑一遍保证点评基于真实运行数据（不落盘、不写 code_runs）。
+        result = self.run_detached(problem, mode, code)
+        out = coach.review(self.store, self.cfg, problem, mode, code, result)
+        out["content_html"] = markdown_to_html(out["content"])
+        out["metrics"] = result["metrics"]
+        return out
+
+    def coach_report(self, payload: dict) -> dict:
+        kind = payload.get("kind")
+        rid = int(payload.get("id") or 0)
+        if kind == "exam":
+            data = self.exam_report(rid)
+        elif kind == "interview":
+            data = self.interview_report(rid)
+        else:
+            raise ValueError("kind 只能是 exam 或 interview")
+        out = coach.report(self.store, self.cfg, kind, data)
+        out["content_html"] = markdown_to_html(out["content"])
+        return out
+
+    def coach_followups(self, payload: dict) -> dict:
+        data = self.interview_report(int(payload.get("interview_id") or 0))
+        return coach.followups(self.store, self.cfg, data)
+
+    def coach_apply(self, payload: dict) -> dict:
+        fields = payload.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("fields 应为非空对象")
+        out = coach.apply(self.store, self.cfg, fields)
+        note = ""
+        if out["config_changed"]:
+            try:
+                planner.rebuild_day(self.store, self.problems, self.cfg, date.today().isoformat())
+            except ValueError as exc:
+                note = f"配置已保存，但今天重排被跳过：{exc}"
+        return {**out, "note": note}
+
+    def reports(self) -> dict:
+        return {
+            "reviews": [dict(r) for r in self.store.coach_review_list()],
+            "exams": [dict(r) for r in self.store.exam_history()],
+            "interviews": [dict(r) for r in self.store.interview_history()],
+            "fingers": self.store.fingerprint_counts(14),
+            "tag_labels": fingerprint.TAG_LABEL,
+            "week": self.store.activity_by_day(),
+        }
 
 
 def _validate_config(cfg: dict) -> None:
@@ -992,6 +1080,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, **self.app.topics(tag)})
             elif path == "/api/week":
                 self._json({"ok": True, **self.app.week()})
+            elif path == "/api/coach/config":
+                self._json({"ok": True, **self.app.coach_config_get()})
+            elif path == "/api/reports":
+                self._json({"ok": True, **self.app.reports()})
             elif path == "/api/exam/history":
                 self._json({"ok": True, **self.app.exam_history()})
             elif path == "/api/exam":
@@ -1069,6 +1161,16 @@ class Handler(BaseHTTPRequestHandler):
                     data = self.app.interview_submit(payload)
                 self._json({"ok": True, **data})
                 return
+            if path in ("/api/coach/review", "/api/coach/report", "/api/coach/followups"):
+                # 教练请求含判题（≤30s）+ 模型调用（≤60s），不占用全局锁。
+                if path == "/api/coach/review":
+                    data = self.app.coach_review(payload)
+                elif path == "/api/coach/report":
+                    data = self.app.coach_report(payload)
+                else:
+                    data = self.app.coach_followups(payload)
+                self._json({"ok": True, **data})
+                return
             with self.app.lock:
                 if path == "/api/start":
                     data = self.app.start(payload)
@@ -1102,6 +1204,10 @@ class Handler(BaseHTTPRequestHandler):
                     data = self.app.interview_abandon(payload)
                 elif path == "/api/interview/followup":
                     data = self.app.interview_followup(payload)
+                elif path == "/api/coach/config":
+                    data = self.app.coach_config_set(payload)
+                elif path == "/api/coach/apply":
+                    data = self.app.coach_apply(payload)
                 else:
                     self._error("未知路径", 404)
                     return

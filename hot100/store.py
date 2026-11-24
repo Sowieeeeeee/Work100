@@ -178,6 +178,14 @@ class Store:
                     day TEXT NOT NULL, created_at TEXT NOT NULL,
                     UNIQUE(problem_id, tag, source, day)
                 );
+                CREATE TABLE IF NOT EXISTS coach_reviews (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL, ref_key TEXT NOT NULL,
+                    model TEXT NOT NULL, provider TEXT NOT NULL,
+                    content TEXT NOT NULL, adjustments TEXT, fingers TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(kind, ref_key)
+                );
                 """
             )
 
@@ -711,6 +719,43 @@ class Store:
                 "SELECT * FROM code_runs WHERE pass_rate>=100 AND problem_id!=? "
                 "ORDER BY id DESC LIMIT 1", (int(exclude_pid),)
             ).fetchone()
+
+    # ---------- 教练缓存（P5 / DESIGN_v3 §6.2） ----------
+    def coach_review_get(self, kind: str, ref_key: str) -> sqlite3.Row | None:
+        with self.conn() as c:
+            return c.execute(
+                "SELECT * FROM coach_reviews WHERE kind=? AND ref_key=?", (kind, ref_key)
+            ).fetchone()
+
+    def coach_review_put(self, kind: str, ref_key: str, model: str, provider: str,
+                         content: str, adjustments: dict | None, fingers: list[str]) -> None:
+        with self.conn() as c:
+            c.execute(
+                "INSERT INTO coach_reviews(kind, ref_key, model, provider, content, adjustments, fingers, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(kind, ref_key) DO UPDATE SET model=excluded.model, provider=excluded.provider, "
+                "content=excluded.content, adjustments=excluded.adjustments, fingers=excluded.fingers, "
+                "created_at=excluded.created_at",
+                (kind, ref_key, model, provider, content,
+                 json.dumps(adjustments, ensure_ascii=False) if adjustments else None,
+                 json.dumps(fingers, ensure_ascii=False) if fingers else None, now_iso()),
+            )
+
+    def coach_review_list(self, limit: int = 30) -> list[sqlite3.Row]:
+        with self.conn() as c:
+            return c.execute(
+                "SELECT id, kind, ref_key, model, provider, created_at FROM coach_reviews "
+                "ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+
+    def coach_calls_today(self) -> int:
+        """今日模型调用次数（local 不计数）。"""
+        with self.conn() as c:
+            row = c.execute(
+                "SELECT COUNT(*) AS n FROM coach_reviews WHERE created_at LIKE ? "
+                "AND provider IN ('dsh','http')", (today_iso() + "%",)
+            ).fetchone()
+        return int(row["n"] or 0)
 
     # ---------- 模拟考试（P3） ----------
     def exam_create(self, source: str, minutes: int, deadline: str, problem_ids: list[int]) -> int:
