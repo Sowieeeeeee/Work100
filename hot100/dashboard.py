@@ -45,7 +45,7 @@ PAGE = r"""<!DOCTYPE html>
   color-scheme:dark;
   --bg:#0c1613; --bg-wash-a:rgba(62,207,154,.13); --bg-wash-b:rgba(96,165,250,.09);
   --surface:#122019; --surface-2:#17271f; --surface-3:#1d3128;
-  --ink:#eaf6ef; --text:#d3e6db; --muted:#9db4a8; --dim:#7f978b;
+  --ink:#eaf6ef; --text:#d3e6db; --muted:#9db4a8; --dim:#8aa296;
   --line:#22382e; --line-2:#2e4c3d;
   --primary:#3ecf9a; --primary-hover:#5adcb0; --primary-soft:#17332a; --on-primary:#06231a; --on-soft:#8adcbc;
   --ok:#4ade80; --ok-soft:#14301f; --ok-text:#4ade80;
